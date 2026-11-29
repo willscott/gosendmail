@@ -49,10 +49,11 @@ func main() {
 			log.Fatalf("Failed to load queue: %v", err)
 		}
 		newMC := new(cache.MessageCache)
-		for _, parsed := range mc {
+		for i := range mc {
+			parsed := &mc[i]
 			err = trySend(parsed)
 			if err != nil {
-				*newMC = append(*newMC, parsed)
+				*newMC = append(*newMC, *parsed)
 				log.Printf("Delivery failure: %v", err)
 			} else {
 				if err = parsed.Unlink(); err != nil {
@@ -92,7 +93,7 @@ func main() {
 			log.Fatalf("Failed to prepare message: %v", err)
 		}
 
-		err := trySend(parsed)
+		err := trySend(&parsed)
 		if err != nil {
 			if viper.GetBool("queue") {
 				log.Printf("Failed to send message: %v", err)
@@ -129,7 +130,9 @@ func prepareMessage(parsed lib.ParsedMessage, forward bool) error {
 	return nil
 }
 
-func trySend(parsed lib.ParsedMessage) error {
+// trySend delivers parsed via the configured SendCommand. Recipients that
+// were delivered to are removed from parsed, so a retry only targets the rest.
+func trySend(parsed *lib.ParsedMessage) error {
 	cfg := lib.GetConfig(parsed.SourceDomain)
 	if cfg == nil {
 		return fmt.Errorf("no configuration for sender %s", parsed.SourceDomain)
@@ -151,7 +154,7 @@ func trySend(parsed lib.ParsedMessage) error {
 	}()
 
 	l, err := cmd.CombinedOutput()
-	lib.InterpretLog(string(l), &parsed)
+	lib.InterpretLog(string(l), parsed)
 	if err != nil {
 		return fmt.Errorf("%s: %v", l, err)
 	}

@@ -249,6 +249,12 @@ func (p *ParsedMessage) RemoveRecipients(other string) error {
 			}
 		}
 	}
+	if out == "" {
+		// everyone has been removed; mail.ParseList rejects an empty list.
+		p.Rcpt = make(map[string][]string)
+		p.DestDomain = nil
+		return nil
+	}
 	return p.SetRecipients(out)
 }
 

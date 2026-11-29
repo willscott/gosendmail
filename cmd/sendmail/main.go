@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"log"
+	"net/textproto"
 	"os"
 
 	"github.com/spf13/viper"
@@ -15,10 +17,13 @@ import (
 //
 // The output (log.Fatalf / log.Printf) from this process are parsed
 // by lib/log.go in the signmail commanding process.
-// The expected convention is that lines follow one of three formats:
-// * "Info: " - ignored
-// * "Delivered: <recipients>" - indication of successful delivery
-// * "Fatal: " - indication that an error occured
+// The expected convention is that lines follow one of these formats:
+//   - "Info: " - ignored
+//   - "Delivered: <recipients>" - indication of successful delivery
+//   - "Fatal: " - indication that an error occurred
+//   - "Permanent: <code> <msg>" - precedes a "Fatal: " line when the remote
+//     mail server rejected the message with a 5xx reply. Without it, a failure
+//     should be treated as temporary.
 func main() {
 	// get config
 	viper.AddConfigPath("$HOME/.gosendmail")
@@ -74,25 +79,25 @@ func SendTo(dest string, parsed *lib.ParsedMessage, cfg *lib.Config, msg []byte,
 		helloSrc = cfg.SourceHost
 	}
 	if err := conn.Hello(helloSrc); err != nil {
-		log.Fatalf("Fatal: negotiating hello with %s: %v", hostname, err)
+		fatal(err, "negotiating hello with %s", hostname)
 	}
 
 	// try ssl upgrade
 	if tls {
 		if err := lib.StartTLS(conn, hostname, cfg, selfSigned); err != nil {
-			log.Fatalf("Fatal: negotiating starttls with %s: %v", hostname, err)
+			fatal(err, "negotiating starttls with %s", hostname)
 		}
 	}
 
 	// send email
 	if err := conn.Mail(parsed.Sender); err != nil {
-		log.Fatalf("Fatal: setting mailfrom: %v\n", err)
+		fatal(err, "setting mailfrom")
 	}
 
 	rcpts := ""
 	for _, rcpt := range parsed.Rcpt[dest] {
 		if err := conn.Rcpt(rcpt); err != nil {
-			log.Fatalf("Fatal: setting rcpt %s: %v\n", rcpt, err)
+			fatal(err, "setting rcpt %s", rcpt)
 		}
 		if rcpts != "" {
 			rcpts = rcpts + ", "
@@ -103,19 +108,29 @@ func SendTo(dest string, parsed *lib.ParsedMessage, cfg *lib.Config, msg []byte,
 	// Send the email body.
 	wc, err := conn.Data()
 	if err != nil {
-		log.Fatalf("Fatal: sending data: %v\n", err)
+		fatal(err, "sending data")
 	}
 
 	if _, err := io.Copy(wc, bytes.NewReader(msg)); err != nil {
-		log.Fatalf("Fatal: copying bytes of body: %v\n", err)
+		fatal(err, "copying bytes of body")
 	}
 	err = wc.Close()
 	if err != nil {
-		log.Fatalf("Fatal: concluding data: %v\n", err)
+		fatal(err, "concluding data")
 	}
 
 	log.Printf("Delivered: %s\n", rcpts)
 
 	// Send the QUIT command and close the connection.
 	conn.Quit()
+}
+
+// fatal exits after logging err. When err is a 5xx reply from the remote
+// server, it first logs a "Permanent: " line so callers know not to retry.
+func fatal(err error, format string, args ...any) {
+	var reply *textproto.Error
+	if errors.As(err, &reply) && reply.Code >= 500 && reply.Code < 600 {
+		log.Printf("Permanent: %d %s\n", reply.Code, reply.Msg)
+	}
+	log.Fatalf("Fatal: "+format+": %v\n", append(args, err)...)
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -144,6 +145,12 @@ var Auth = func() backends.Decorator {
 	}
 }
 
+// permanentFailure matches the line sendmail logs when the recipient's mail
+// server rejected the message with a 5xx reply. The line may carry a log
+// timestamp, or be folded into signmail's error message, so it is not anchored
+// to the start of a line.
+var permanentFailure = regexp.MustCompile(`(?m)(?:^|\s)Permanent: 5\d\d\b`)
+
 // Processor allows the 'relay' option for guerrilla
 var Processor = func() backends.Decorator {
 	return func(c backends.Processor) backends.Processor {
@@ -177,7 +184,11 @@ var Processor = func() backends.Decorator {
 				out, err := child.CombinedOutput()
 				if err != nil {
 					mainlog.WithError(fmt.Errorf("sendmail err %w: %s", err, out)).Errorf("Failed to send mail")
-					return backends.NewResult("550 5.7.1 Failed to send mail", 550), nil
+					if permanentFailure.Match(out) {
+						return backends.NewResult("550 5.7.1 Failed to send mail", 550), nil
+					}
+					// No uplink, DNS failure, timeout, a 4xx from the MX, etc: ask the sender to retry.
+					return backends.NewResult("451 4.4.0 Temporary failure sending mail, try again later", 451), nil
 				}
 				return backends.NewResult("250 2.0.0 OK: queued", 250), nil
 			}
